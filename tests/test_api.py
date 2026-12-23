@@ -1020,3 +1020,27 @@ class TestApiKeyConfiguration:
         """Test getting client with explicit key."""
         client = ortex.get_client(api_key="explicit-key")
         assert client.api_key == "explicit-key"
+
+    def test_get_client_reuses_one_client_per_key(self) -> None:
+        """Calls with the same key share one client, so they share its rate limit."""
+        first = ortex.get_client(api_key="key-a")
+        assert ortex.get_client(api_key="key-a") is first
+        assert ortex.get_client(api_key="key-b") is not first
+        ortex.set_api_key("key-a")
+        assert ortex.get_client() is first
+
+    def test_concurrent_calls_with_one_key_create_one_client(self) -> None:
+        """Threads asking for the same key at once still get a single client."""
+        import threading
+
+        clients: list[object] = []
+
+        def fetch() -> None:
+            clients.append(ortex.get_client(api_key="key-c"))
+
+        threads = [threading.Thread(target=fetch) for _ in range(20)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len({id(client) for client in clients}) == 1

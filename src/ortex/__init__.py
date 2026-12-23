@@ -16,6 +16,8 @@ Full documentation: https://docs.ortex.com
 
 from __future__ import annotations
 
+import warnings
+
 from ._version import __version__
 
 __author__ = "ORTEX Technologies LTD"
@@ -71,6 +73,16 @@ from .exceptions import (
 )
 from .response import OrtexResponse
 from .throttler import RequestThrottler
+
+RETIREMENT_DATE = "2027-03-31"
+MIGRATION_GUIDE = "https://docs.ortex.com/docs/python-sdk-migration"
+
+warnings.warn(
+    f"ortex 1.x uses version 1 of the ORTEX API, which will be retired on {RETIREMENT_DATE}. "
+    f"Upgrade to ortex 2, built on the current API: {MIGRATION_GUIDE}",
+    FutureWarning,
+    stacklevel=2,
+)
 
 __all__ = [
     # Version

@@ -21,8 +21,11 @@ def reset_global_client() -> Generator[None, None, None]:
     import ortex.api
 
     original_client = ortex.api._client
+    original_clients = dict(ortex.api._clients_by_key)
     yield
     ortex.api._client = original_client
+    ortex.api._clients_by_key.clear()
+    ortex.api._clients_by_key.update(original_clients)
 
 
 @pytest.fixture
