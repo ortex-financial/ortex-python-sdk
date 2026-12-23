@@ -6,6 +6,10 @@ Official Python SDK for the ORTEX Financial Data API. Access comprehensive finan
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+> **Version 1 will be retired on 2027-03-31.** It uses version 1 of the ORTEX API. Version 2 of
+> this SDK is built on the current API; see the
+> [migration guide](https://docs.ortex.com/docs/python-sdk-migration).
+
 ## Features
 
 - **Short Interest Data** - Shares on loan, utilization, cost to borrow, days to cover
@@ -401,8 +405,14 @@ client = OrtexClient(
 
 ## License
 
-MIT License - ORTEX Technologies LTD
+The SDK's source code is released under the [MIT License](https://github.com/ortex-financial/ortex-python-sdk/blob/main/LICENSE), copyright 2025-2026 ORTEX
+Technologies LTD.
+
+The MIT License covers the SDK code only. It does not cover the ORTEX API or the data the API
+returns. Use of the API and its data is governed by your agreement with ORTEX and the
+[ORTEX Terms and Conditions](https://public.ortex.com/terms-and-conditions). The ORTEX name and
+logo are not licensed under the MIT License.
 
 ## Version
 
-1.1.1
+1.1.2

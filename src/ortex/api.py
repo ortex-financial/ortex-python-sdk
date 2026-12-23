@@ -10,6 +10,7 @@ All functions return OrtexResponse objects that provide:
 from __future__ import annotations
 
 import os
+import threading
 from datetime import date, datetime
 from typing import Any
 
@@ -24,6 +25,18 @@ from .response import OrtexResponse
 
 # Global client instance for convenience
 _client: OrtexClient | None = None
+
+# One client per API key: every call made with a key shares its connection pool and rate limit
+_clients_by_key: dict[str, OrtexClient] = {}
+_clients_lock = threading.Lock()
+
+
+def _client_for(api_key: str) -> OrtexClient:
+    """Return the shared client for *api_key*, creating it on first use. Call with the lock held."""
+    client = _clients_by_key.get(api_key)
+    if client is None:
+        client = _clients_by_key[api_key] = OrtexClient(api_key=api_key)
+    return client
 
 
 def set_api_key(api_key: str) -> None:
@@ -43,7 +56,8 @@ def set_api_key(api_key: str) -> None:
         >>> df = response.df
     """
     global _client
-    _client = OrtexClient(api_key=api_key)
+    with _clients_lock:
+        _client = _client_for(api_key)
 
 
 def get_client(api_key: str | None = None) -> OrtexClient:
@@ -61,17 +75,18 @@ def get_client(api_key: str | None = None) -> OrtexClient:
     """
     global _client
 
-    if api_key:
-        return OrtexClient(api_key=api_key)
+    with _clients_lock:
+        if api_key:
+            return _client_for(api_key)
 
-    if _client is not None:
-        return _client
+        if _client is not None:
+            return _client
 
-    # Try environment variable
-    env_key = os.environ.get("ORTEX_API_KEY")
-    if env_key:
-        _client = OrtexClient(api_key=env_key)
-        return _client
+        # Try environment variable
+        env_key = os.environ.get("ORTEX_API_KEY")
+        if env_key:
+            _client = _client_for(env_key)
+            return _client
 
     raise AuthenticationError(
         "No API key configured. Use ortex.set_api_key('your-key'), "
