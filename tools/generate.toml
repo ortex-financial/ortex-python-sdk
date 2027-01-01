@@ -1,0 +1,2 @@
+[exclude]
+whoami_retrieve = "Hand-written: the client reads it as Ortex.key_info and Ortex.refresh_key_info to configure itself."

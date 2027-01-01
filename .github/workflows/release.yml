@@ -1,0 +1,692 @@
+# ORTEX-ORG-GITHUB-RELEASE v1 — canonical copy: ORTEX ci-templates, configs/github-release-python.yml.
+# The same file in every public ORTEX Python package, and the only workflow it has. It is
+# not edited here: a change is made at its source and reaches each package with that
+# package's next release.
+#
+# On every push and every pull request it runs:
+#   check     the package's checks, once
+#   test      the test suite on each Python version the package declares in its
+#             `Programming Language :: Python :: 3.N` classifiers
+#   coverage  the coverage run, once
+#   build     the sdist and the wheel, checked with twine
+#   results   the README's results block, held against what this run measured: the
+#             tests passed on each version, the coverage figure and the version built.
+#             It prints the block these figures pass and keeps it, with the figures, as
+#             the `results` artifact. Off a public tag a difference fails nothing; on
+#             one, a block that overstates the run or cannot be read stops the upload
+# and, only on a `v*` tag in a public repository, once every job above has passed:
+#   upload    the build, to PyPI by trusted publishing, through the `pypi` environment.
+#             It does not run when the block overstates what this run measured (a passed
+#             count or the coverage figure above it), or cannot be read
+#   release   the GitHub release for the tag: the tagged commit's message as its notes,
+#             with the JUnit results of each Python version and the coverage report
+#             (XML, and the HTML report as an archive) attached. It runs after the
+#             upload, so a failure here cannot stop a release.
+#
+# The commands are the package's own: the [tool.ortex.public-package] table in
+# pyproject.toml holds them, as lists of shell lines (`check`, `test`, `coverage`), and
+# they install from the uv.lock the tree ships. Each test job sets UV_PYTHON to its
+# version; check, coverage and build run on the oldest version declared. A test run
+# writes junit.xml, and the coverage run writes coverage.xml and htmlcov/, all at the
+# root of the tree, and prints the total line its figure is read from.
+#
+# The `results` artifact is kept 90 days, because the release reads it from the staging
+# run. Only this run's own jobs read the others, a re-run of a failed job included, which
+# GitHub allows up to 30 days after the run: so 30 days in the public repository, where a
+# re-run results, upload or release job must still find what it reads, and 7 in the private
+# staging repository, whose artifacts share the Free plan's 500 MB.
+#
+# The workflow grants itself no permission and each job lists its own. Only upload
+# (id-token: write) and release (contents: write) hold more than read, and both also
+# require the repository to be public. No job reads a secret: no token for the registry
+# exists. Every action is pinned to a commit SHA.
+name: release
+
+on:
+  push:
+  pull_request:
+
+permissions: {}
+
+env:
+  # The tree's lock file is what gets installed, never a fresh resolution.
+  UV_FROZEN: "1"
+  ORTEX_UV_VERSION: "0.14.0"
+  ORTEX_TWINE_VERSION: "7.0.0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  table:
+    name: Read the table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.read.outputs.name }}
+      python: ${{ steps.read.outputs.python }}
+      oldest: ${{ steps.read.outputs.oldest }}
+      check: ${{ steps.read.outputs.check }}
+      test: ${{ steps.read.outputs.test }}
+      coverage: ${{ steps.read.outputs.coverage }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        name: Read pyproject.toml
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'ORTEX_TABLE'
+          import json
+          import re
+          import sys
+          import tomllib
+
+          with open("pyproject.toml", "rb") as file:
+              manifest = tomllib.load(file)
+          project = manifest.get("project", {})
+          table = manifest.get("tool", {}).get("ortex", {}).get("public-package", {})
+          classifiers = project.get("classifiers", [])
+          found = {re.fullmatch(r"Programming Language :: Python :: (3\.\d+)", item) for item in classifiers}
+          versions = sorted({match[1] for match in found if match}, key=lambda version: int(version.split(".")[1]))
+          commands = {key: table.get(key, []) for key in ("check", "test", "coverage")}
+          problems = [
+              f"[tool.ortex.public-package] {key} must be a list of shell lines"
+              for key, value in commands.items()
+              if not isinstance(value, list) or not all(isinstance(line, str) and line.strip() for line in value)
+          ]
+          problems += [f"[tool.ortex.public-package] {key} names no command" for key in ("test", "coverage") if not commands[key]]
+          if not versions:
+              problems.append("the classifiers declare no Python version (Programming Language :: Python :: 3.N)")
+          if problems:
+              sys.exit("\n".join(problems))
+          print(f"name={project['name']}")
+          print(f"python={json.dumps(versions)}")
+          print(f"oldest={versions[0]}")
+          for key, value in commands.items():
+              print(f"{key}={json.dumps(value)}")
+          ORTEX_TABLE
+
+  check:
+    name: Check
+    needs: table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      UV_PYTHON: ${{ needs.table.outputs.oldest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.ORTEX_UV_VERSION }}
+          enable-cache: false
+      - name: Run the check commands
+        env:
+          COMMANDS: ${{ needs.table.outputs.check }}
+        run: |
+          for ((i = 0; i < $(jq length <<< "$COMMANDS"); i++)); do
+            line=$(jq -r ".[$i]" <<< "$COMMANDS")
+            printf '\n$ %s\n' "$line"
+            sh -c "$line"
+          done
+
+  test:
+    name: Test (Python ${{ matrix.python }})
+    needs: table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(needs.table.outputs.python) }}
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.ORTEX_UV_VERSION }}
+          enable-cache: false
+      - name: Run the test commands
+        env:
+          COMMANDS: ${{ needs.table.outputs.test }}
+        run: |
+          for ((i = 0; i < $(jq length <<< "$COMMANDS"); i++)); do
+            line=$(jq -r ".[$i]" <<< "$COMMANDS")
+            printf '\n$ %s\n' "$line"
+            sh -c "$line"
+          done
+          test -f junit.xml || { echo "::error::the test commands wrote no junit.xml"; exit 1; }
+          # Named for its version, so the release can attach every version's report side by side.
+          mv junit.xml "junit-${UV_PYTHON}.xml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: junit-${{ matrix.python }}
+          path: junit-${{ matrix.python }}.xml
+          if-no-files-found: error
+          retention-days: ${{ github.event.repository.visibility == 'public' && 30 || 7 }}
+
+  coverage:
+    name: Coverage
+    needs: table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      UV_PYTHON: ${{ needs.table.outputs.oldest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.ORTEX_UV_VERSION }}
+          enable-cache: false
+      - name: Run the coverage commands
+        env:
+          COMMANDS: ${{ needs.table.outputs.coverage }}
+        run: |
+          # Kept as well as shown, outside the tree: the results job reads the figure from it.
+          : > "$RUNNER_TEMP/coverage-output.txt"
+          for ((i = 0; i < $(jq length <<< "$COMMANDS"); i++)); do
+            line=$(jq -r ".[$i]" <<< "$COMMANDS")
+            printf '\n$ %s\n' "$line"
+            sh -c "$line" 2>&1 | tee -a "$RUNNER_TEMP/coverage-output.txt"
+          done
+          for report in coverage.xml htmlcov/index.html; do
+            test -f "$report" || { echo "::error::the coverage commands wrote no $report"; exit 1; }
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage
+          path: |
+            coverage.xml
+            htmlcov/
+          if-no-files-found: error
+          retention-days: ${{ github.event.repository.visibility == 'public' && 30 || 7 }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-output
+          path: ${{ runner.temp }}/coverage-output.txt
+          if-no-files-found: error
+          retention-days: ${{ github.event.repository.visibility == 'public' && 30 || 7 }}
+
+  build:
+    name: Build
+    needs: table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      UV_PYTHON: ${{ needs.table.outputs.oldest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.ORTEX_UV_VERSION }}
+          enable-cache: false
+      - name: Build the sdist and the wheel
+        run: uv build --out-dir dist
+      # twine runs on uv's own choice of interpreter, not the package's oldest: its floor is
+      # not the package's.
+      - name: Check them
+        run: env -u UV_PYTHON uvx "twine@${ORTEX_TWINE_VERSION}" check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ github.event.repository.visibility == 'public' && 30 || 7 }}
+
+  results:
+    name: Results
+    needs: [table, test, coverage, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: junit-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: coverage-output
+          path: ${{ runner.temp }}/reports/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist/
+      - name: Hold the README's results block against this run
+        env:
+          PYTHONS: ${{ needs.table.outputs.python }}
+          OLDEST: ${{ needs.table.outputs.oldest }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          python3 - <<'ORTEX_RESULTS'
+          from __future__ import annotations
+
+          import json
+          import os
+          import re
+          import sys
+          import tomllib
+          import zipfile
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          # ORTEX-RESULTS-READER: ci-templates' export tool reads the block with this same text.
+          # The results block (DOCS-0033 decision 12). This text, to its end marker, is in two places and
+          # reads the block the same way in both: ci-templates' export tool, scripts/export_public.py, which
+          # is the original, and the `results` job of the canonical public workflow, which checks the block
+          # on a tag. scripts/embed_gates.py writes the copy, and `tpl:gates-sync` fails when the two
+          # differ. So it needs only what both import (os, re, zipfile and xml.etree's ElementTree), and
+          # nothing in it stops the program: each function returns what it found.
+
+          RESULTS_START = "<!-- ORTEX-RESULTS v1 -->"
+          RESULTS_END = "<!-- /ORTEX-RESULTS -->"
+          # What the block says is not run, until somebody writes it. export:check refuses a block that still
+          # says it; the public workflow only warns.
+          NOT_RUN_UNSAID = "(say what the public run leaves out, or that it runs every test)"
+          # The coverage figure is the total that `.py:test-cov`'s `coverage:` pattern reads (Testing rule 1).
+          # export:check reports the pipeline's coverage with that key, by reference to templates/python.yml;
+          # this is the same pattern without its slashes, and a test holds the two equal.
+          COVERAGE_PATTERN = re.compile(r"TOTAL.+?(\d+(?:\.\d+)?)%")
+          NUMBER = re.compile(r"\d+(?:\.\d+)?")
+          # The block between its markers, exactly as render_block writes it.
+          BLOCK_BODY = re.compile(
+              r"\*\*Test results for version (?P<version>[\w.!+-]+)\*\*\n"
+              r"\n"
+              r"\| Python \| Tests passed \|\n"
+              r"\|---\|---\|\n"
+              r"(?P<rows>(?:\| 3\.\d+ \| \d+ \|\n)+)"
+              r"\n"
+              r"Coverage: (?P<figure>\d+(?:\.\d+)?)%, measured on Python (?P<python>3\.\d+)\.\n"
+              r"\n"
+              r"Not run in public: (?P<not_run>\S[^\n]*)\n"
+          )
+          BLOCK_ROW = re.compile(r"\| (3\.\d+) \| (\d+) \|")
+          JUNIT_COUNTS = ("tests", "failures", "errors", "skipped")
+
+
+          def minor(python: str) -> int:
+              """The minor version of a `3.N`, which orders Python versions."""
+              return int(python.split(".")[1])
+
+
+          def coverage_figure(output: str) -> str | None:
+              """Return the coverage figure GitLab reads from `output` with COVERAGE_PATTERN, or None.
+
+              GitLab's rule: of the lines that match, the last one; of its matches, the last one; and of
+              that, the first number. So a figure printed after the coverage run's own would win, which is
+              why nothing that prints the block may carry the pattern's word.
+              """
+              for line in reversed(output.split("\n")):
+                  found = COVERAGE_PATTERN.findall(line)
+                  number = NUMBER.search(found[-1]) if found else None
+                  if number:
+                      return number.group(0)
+              return None
+
+
+          def junit_counts(data: bytes) -> dict[str, int] | None:
+              """Count one JUnit XML report, or return None when it cannot be read as one.
+
+              The counts are its tests, failures, errors and skipped, and the tests that passed, which are
+              the tests less the other three. A `<testsuites>` root counts the suites in it, or its own
+              attributes when it holds none.
+              """
+              try:
+                  root = ElementTree.fromstring(data)
+              except ElementTree.ParseError:
+                  return None
+              if root.tag == "testsuite":
+                  suites = [root]
+              elif root.tag == "testsuites":
+                  suites = root.findall("testsuite") or [root]
+              else:
+                  return None
+              counts = dict.fromkeys(JUNIT_COUNTS, 0)
+              for suite in suites:
+                  for key in JUNIT_COUNTS:
+                      value = suite.get(key, "0")
+                      if not re.fullmatch(r"[0-9]+", value):
+                          return None
+                      counts[key] += int(value)
+              counts["passed"] = counts["tests"] - counts["failures"] - counts["errors"] - counts["skipped"]
+              return counts if counts["passed"] >= 0 else None
+
+
+          def wheel_version(path: str) -> str | None:
+              """Return the `Version` a wheel's METADATA gives, as it spells it, or None when it gives none."""
+              try:
+                  with zipfile.ZipFile(path) as wheel:
+                      names = [name for name in wheel.namelist() if re.fullmatch(r"[^/]+\.dist-info/METADATA", name)]
+                      text = wheel.read(names[0]).decode("utf-8", errors="replace") if len(names) == 1 else ""
+              except (OSError, zipfile.BadZipFile):
+                  return None
+              for line in text.splitlines():
+                  if not line.strip():
+                      break  # the headers end at the first blank line, and the description follows
+                  if line.startswith("Version:"):
+                      return line.split(":", 1)[1].strip() or None
+              return None
+
+
+          def readme_path(project: object) -> tuple[str | None, str]:
+              """Return the README file `[project] readme` names, or None and why the block cannot be there."""
+              readme = project.get("readme") if isinstance(project, dict) else None
+              if isinstance(readme, dict):
+                  readme = readme.get("file")
+              if not isinstance(readme, str) or not readme.strip():
+                  return None, "[project] readme names no file: the results block is in the README the registry shows"
+              if not readme.lower().endswith(".md"):
+                  return None, f"[project] readme is {readme}: the results block is Markdown, so the README must be a .md file"
+              return readme, ""
+
+
+          def render_block(version: str, passed: dict[str, int], figure: str, python: str, not_run: str) -> str:
+              """Write the results block, its markers included and a line feed after each line: its one form."""
+              rows = [f"| {key} | {count} |" for key, count in sorted(passed.items(), key=lambda item: minor(item[0]))]
+              lines = [
+                  RESULTS_START,
+                  f"**Test results for version {version}**",
+                  "",
+                  "| Python | Tests passed |",
+                  "|---|---|",
+                  *rows,
+                  "",
+                  f"Coverage: {figure}%, measured on Python {python}.",
+                  "",
+                  f"Not run in public: {not_run}",
+                  RESULTS_END,
+              ]
+              return "\n".join(lines) + "\n"
+
+
+          def read_block(text: str) -> tuple[dict | None, list[str]]:
+              """Read the results block out of a README: the block, or None when it cannot be read, and its problems.
+
+              It must be one block in the form render_block writes, written so: two numbers that mean the
+              same but are written differently (`012`, rows out of order) are not the form, and neither is a
+              block holding the word the coverage pattern looks for, whose last line printed again would make
+              GitLab read it as the pipeline's figure. A block that reads can still have a problem: the
+              placeholder for what is not run.
+              """
+              lines = text.replace("\r\n", "\n").split("\n")
+              starts = [number for number, line in enumerate(lines) if line == RESULTS_START]
+              ends = [number for number, line in enumerate(lines) if line == RESULTS_END]
+              stray = [
+                  number + 1
+                  for number, line in enumerate(lines)
+                  if "ORTEX-RESULTS" in line.upper() and line not in (RESULTS_START, RESULTS_END)
+              ]
+              if stray:
+                  return None, [
+                      f"line {stray[0]} names ORTEX-RESULTS and is not a marker: the block opens with the line "
+                      f"`{RESULTS_START}` and closes with the line `{RESULTS_END}`, each written exactly so"
+                  ]
+              if not starts and not ends:
+                  return None, ["there is no results block: copy the one export:check prints, its marker lines included"]
+              if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
+                  return None, [f"the results block needs one `{RESULTS_START}` line, then one `{RESULTS_END}` line"]
+              body = "\n".join(lines[starts[0] + 1 : ends[0]]) + "\n"
+              match = BLOCK_BODY.fullmatch(body)
+              block = None
+              if match:
+                  block = {
+                      "version": match["version"],
+                      "tests": {python: int(count) for python, count in BLOCK_ROW.findall(match["rows"])},
+                      "coverage": match["figure"],
+                      "python": match["python"],
+                      "not_run": match["not_run"],
+                  }
+              written = "\n".join(lines[starts[0] : ends[0] + 1]) + "\n"
+              if (
+                  block is None
+                  or render_block(*(block[key] for key in ("version", "tests", "coverage", "python", "not_run"))) != written
+              ):
+                  return None, [
+                      f"the results block at line {starts[0] + 1} is not in the form export:check prints: copy that block"
+                  ]
+              # Unreadable, not only wrong: its sentence would be printed again after the coverage run.
+              if "TOTAL" in body:
+                  return None, ["the results block holds the word the coverage pattern looks for: reword its last line"]
+              problems = []
+              if block["not_run"] == NOT_RUN_UNSAID:
+                  problems.append("the results block does not say what the public run leaves out: replace its placeholder")
+              return block, problems
+
+
+          def block_in(root: str, project: object) -> tuple[str | None, dict | None, list[str]]:
+              """Find the README `[project] readme` names in the tree at `root`, and read its results block."""
+              readme, problem = readme_path(project)
+              if readme is None:
+                  return None, None, [problem]
+              path = os.path.join(root, readme)
+              if not os.path.isfile(path):
+                  return readme, None, [f"{readme}, which [project] readme names, is not a file in the tree"]
+              with open(path, encoding="utf-8", errors="replace") as file:
+                  block, problems = read_block(file.read())
+              return readme, block, problems
+
+
+          def compare_block(block: dict, measured: dict) -> tuple[bool, bool, list[tuple[str, str, str]]]:
+              """Hold a block against a results document: equal, overstating, and a row (name, block, measured) per field.
+
+              Equal is every field the same, the figure as written. Overstating is a block that claims more
+              tests passed on some version than passed there (or claims a version that was not tested), or
+              a coverage figure above the measured one as a number.
+              """
+              tested = {python: counts["passed"] for python, counts in measured["tests"].items()}
+              rows = [("version", block["version"], measured["version"])]
+              overstates = False
+              for python in sorted(set(block["tests"]) | set(tested), key=minor):
+                  claimed, found = block["tests"].get(python), tested.get(python)
+                  rows.append(
+                      (
+                          f"tests passed on Python {python}",
+                          f"{claimed}" if claimed is not None else "-",
+                          f"{found}" if found is not None else "-",
+                      )
+                  )
+                  overstates = overstates or (claimed is not None and (found is None or found < claimed))
+              figure = measured["coverage"]["figure"]
+              rows.append(("coverage", f"{block['coverage']}%", f"{figure}%"))
+              rows.append(("coverage measured on Python", block["python"], measured["coverage"]["python"]))
+              overstates = overstates or float(block["coverage"]) > float(figure)
+              return all(ours == theirs for _, ours, theirs in rows), overstates, rows
+
+
+          def field_table(rows: list[tuple[str, str, str]], where: str) -> str:
+              """Show compare_block's rows as a table, each row that differs marked."""
+              width = max(len(name) for name, _, _ in [*rows, ("field", "", "")])
+              column = max(len(value) for _, value, _ in [*rows, ("", where, "")])
+              lines = [f"  {'field':<{width}}  {where:<{column}}  measured"]
+              for name, ours, theirs in rows:
+                  lines.append(f"  {name:<{width}}  {ours:<{column}}  {theirs}{'  <- differs' if ours != theirs else ''}")
+              return "\n".join(lines)
+
+
+          def results_document(
+              source: str,
+              commit: str,
+              version: str,
+              pending: bool | None,
+              tests: dict[str, dict[str, int]],
+              figure: str,
+              python: str,
+              block: dict | None,
+              problems: list[str],
+          ) -> dict:
+              """Assemble `results.json`: what a run measured, the block it read, and how the two compare."""
+              coverage = {"figure": figure, "python": python}
+              equal = overstates = None
+              if block is not None:
+                  equal, overstates, _ = compare_block(block, {"version": version, "tests": tests, "coverage": coverage})
+              return {
+                  "schema": 1,
+                  "source": source,
+                  "commit": commit,
+                  "version": version,
+                  "pending": pending,
+                  "tests": tests,
+                  "coverage": coverage,
+                  "block": block,
+                  "problems": problems,
+                  "equal": equal,
+                  "overstates": overstates,
+              }
+
+
+          def passing_block(measured: dict, not_run: str) -> str:
+              """Write the block a results document's figures pass, with the given sentence for what is not run."""
+              passed = {python: counts["passed"] for python, counts in measured["tests"].items()}
+              coverage = measured["coverage"]
+              return render_block(measured["version"], passed, coverage["figure"], coverage["python"], not_run)
+          # /ORTEX-RESULTS-READER
+
+          temporary = Path(os.environ["RUNNER_TEMP"])
+          tests = {}
+          for python in json.loads(os.environ["PYTHONS"]):
+              report = temporary / "reports" / f"junit-{python}.xml"
+              counts = junit_counts(report.read_bytes()) if report.is_file() else None
+              if counts is None:
+                  sys.exit(f"junit-{python}.xml is missing or is not a JUnit XML report")
+              tests[python] = counts
+          output = (temporary / "reports" / "coverage-output.txt").read_text(encoding="utf-8", errors="replace")
+          figure = coverage_figure(output)
+          if figure is None:
+              sys.exit("the coverage run printed no total line the shared pattern reads (pytest-cov: --cov-report=term)")
+          versions = {wheel_version(str(wheel)) for wheel in sorted((temporary / "dist").glob("*.whl"))}
+          if None in versions or len(versions) != 1:
+              sys.exit(f"the wheels built give no one version: {sorted(map(str, versions))}")
+          with open("pyproject.toml", "rb") as file:
+              project = tomllib.load(file).get("project", {})
+          readme, block, problems = block_in(".", project)
+          document = results_document(
+              "github", os.environ["COMMIT"], versions.pop(), None, tests, figure, os.environ["OLDEST"], block, problems
+          )
+          text = passing_block(document, block["not_run"] if block else NOT_RUN_UNSAID)
+          results = temporary / "results"
+          results.mkdir()
+          (results / "results.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+          (results / "results-block.md").write_text(text, encoding="utf-8")
+          print(f"The results block these figures pass, for {readme or 'the README'}:\n\n{text}")
+          for problem in problems:
+              print(f"::warning::{readme or 'pyproject.toml'}: {problem}")
+          if block is not None:
+              print(field_table(compare_block(block, document)[2], readme))
+              print("\nThe block equals this run." if document["equal"] else "\nThe block differs from this run.")
+          ORTEX_RESULTS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: results
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: error
+          retention-days: 90
+      # The upload's own condition: only on a public tag may the block stop anything, and there
+      # only when it overstates this run or cannot be read. The results are kept first.
+      - name: Stop the upload if the block overstates this run or cannot be read
+        env:
+          PUBLISHING: >-
+            ${{ github.event_name == 'push'
+            && startsWith(github.ref, 'refs/tags/v')
+            && github.event.repository.visibility == 'public' }}
+        run: |
+          if [[ "$PUBLISHING" != true ]]; then
+            exit 0
+          fi
+          python3 - "$RUNNER_TEMP/results/results.json" <<'ORTEX_STOP'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as file:
+              results = json.load(file)
+          if results["block"] is None or results["overstates"]:
+              print("::error::the README's results block overstates what this run measured, or cannot be read")
+              sys.exit(1)
+          ORTEX_STOP
+
+  upload:
+    name: Upload to PyPI
+    needs: [table, check, test, coverage, build, results]
+    if: >-
+      github.event_name == 'push'
+      && startsWith(github.ref, 'refs/tags/v')
+      && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/${{ needs.table.outputs.name }}
+    permissions:
+      id-token: write  # trusted publishing: PyPI trusts this repository, this file and `pypi`
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+
+  release:
+    name: Publish the release and its reports
+    needs: [test, coverage, upload]
+    if: >-
+      github.event_name == 'push'
+      && startsWith(github.ref, 'refs/tags/v')
+      && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # creating the release and attaching its reports
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # Merged into one directory, so the layout is the same for one version as for several.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: junit-*
+          merge-multiple: true
+          path: reports/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: coverage
+          path: reports/coverage/
+      - name: Create the release and attach the reports
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir attach
+          cp reports/junit-*.xml attach/
+          cp reports/coverage/coverage.xml attach/coverage.xml
+          tar -czf attach/coverage-html.tar.gz -C reports/coverage htmlcov
+          # The tagged commit's message is `chore(release): <version>` and that version's
+          # changelog section. The section is the notes.
+          git log -1 --format=%b > notes.md
+          kind=()
+          if [[ "$TAG" =~ ^v[0-9.]+(a|b|rc)[0-9]+$ ]]; then
+            kind=(--prerelease)
+          fi
+          # A second attempt finds the release made: it attaches the reports again.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" attach/* --clobber
+          else
+            gh release create "$TAG" attach/* --verify-tag --title "$TAG" --notes-file notes.md "${kind[@]}"
+          fi
+# /ORTEX-ORG-GITHUB-RELEASE

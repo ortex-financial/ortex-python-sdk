@@ -1,0 +1,53 @@
+{
+  "fetched_at": "2026-12-24T16:14:49Z",
+  "sources": {
+    "bulk": {
+      "file": "bulk.json",
+      "operations": 29,
+      "sha256": "b3ba7d01d91235b38678cf87ff1f1cc4433d957f0100ed0583a71f72e0e68393",
+      "title": "BULK APIs",
+      "url": "https://api.ortex.com/api/v11/bulk/schema?format=json",
+      "version": "1.0"
+    },
+    "enterprise_market": {
+      "file": "enterprise_market.json",
+      "operations": 95,
+      "sha256": "e2ffaea6cb08d6cb91e3aaf156eb1a805e424343cb8e41230cfad2e5f3fa048e",
+      "title": "MARKET APIs",
+      "url": "https://api.ortex.com/api/v11/enterprise/market_apis_schema?format=json",
+      "version": "1.0"
+    },
+    "enterprise_regional": {
+      "file": "enterprise_regional.json",
+      "operations": 152,
+      "sha256": "c8660062b87ec8d8089d7181f20d15b9f1617371ab29a9371f488442d1e06170",
+      "title": "REGIONAL APIs",
+      "url": "https://api.ortex.com/api/v11/enterprise/regional_apis_schema?format=json",
+      "version": "1.0"
+    },
+    "enterprise_stock": {
+      "file": "enterprise_stock.json",
+      "operations": 67,
+      "sha256": "7e36ef8fcee7644fa358fe481d256c649c51c0c7cf0c51e44e57da5fadd3d2b1",
+      "title": "STOCK APIs",
+      "url": "https://api.ortex.com/api/v11/enterprise/stock_apis_schema?format=json",
+      "version": "1.0"
+    },
+    "reference": {
+      "file": "reference.json",
+      "operations": 38,
+      "sha256": "759a3fbbf123501d5e07c995fd264c93e5581d87841e452aa0d9e08d46767f63",
+      "title": "MARKET APIs",
+      "url": "https://api.ortex.com/api/v11/reference/schema?format=json",
+      "version": "1.0"
+    },
+    "stock": {
+      "file": "stock.json",
+      "operations": 123,
+      "sha256": "63b30ea99a404fb9d3a377d9ed8d30586d43b3f7a9ebdf2ce3ecffbe3b66604e",
+      "title": "STOCK APIs",
+      "url": "https://api.ortex.com/api/v11/stock/schema?format=json",
+      "version": "1.0"
+    }
+  }
+}

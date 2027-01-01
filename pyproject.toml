@@ -1,13 +1,14 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "ortex"
-version = "1.1.2"
-description = "Official Python SDK for ORTEX Financial Data API"
+version = "2.0.0"
+description = "Official Python SDK for the ORTEX API"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
     { name = "ORTEX Technologies LTD", email = "support@ortex.com" }
@@ -28,7 +29,6 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Financial and Insurance Industry",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -41,33 +41,36 @@ classifiers = [
     "Typing :: Typed"
 ]
 dependencies = [
-    "requests>=2.31.0",
-    "pandas>=2.0.0",
-    "tenacity>=8.2.0"
-]
-
-[project.optional-dependencies]
-dev = [
-    "pytest>=9.0.0",
-    "pytest-cov>=7.0.0",
-    "responses>=0.26.0",
-    "mypy>=2.0.0",
-    "ruff>=0.17.0",
-    "types-requests>=2.33.0",
-    "pandas-stubs>=3.0.0"
+    "httpx>=0.28",
+    "pandas>=2.2"
 ]
 
 [project.urls]
 Homepage = "https://ortex.com"
-Documentation = "https://docs.ortex.com"
+Documentation = "https://docs.ortex.com/docs/python-sdk-quickstart"
 Repository = "https://github.com/ortex-financial/ortex-python-sdk"
+Changelog = "https://github.com/ortex-financial/ortex-python-sdk/blob/main/CHANGELOG.md"
 "API Keys" = "https://app.ortex.com/apis"
 Support = "https://public.ortex.com/support/"
+
+[dependency-groups]
+test = [
+    "pytest>=9.0",
+    "pytest-cov>=7.0",
+    "respx>=0.22",
+    "ruff>=0.14"
+]
+dev = [
+    { include-group = "test" },
+    "mypy>=1.19",
+    "pandas-stubs>=2.2"
+]
 
 [tool.hatch.build.targets.sdist]
 include = [
     "/src",
     "/README.md",
+    "/CHANGELOG.md",
     "/LICENSE"
 ]
 
@@ -75,34 +78,85 @@ include = [
 packages = ["src/ortex"]
 
 [tool.ruff]
+line-length = 120
 target-version = "py311"
-line-length = 100
 
 [tool.ruff.lint]
 select = [
-    "E",      # pycodestyle errors
-    "W",      # pycodestyle warnings
-    "F",      # Pyflakes
-    "I",      # isort
-    "B",      # flake8-bugbear
-    "C4",     # flake8-comprehensions
-    "UP",     # pyupgrade
-    "D",      # pydocstyle
+    "E",
+    "F",
+    "I",
+    "N",
+    "UP",
+    "RUF",
+    "B",
+    "SIM",
+    "C4",
+    "DTZ",
+    "LOG",
+    "PT",
+    "D"
 ]
 ignore = [
-    "D100",   # Missing docstring in public module
-    "D104",   # Missing docstring in public package
+    "D100",
+    "D104",
+    "D105",
+    "D107"
 ]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+
+[tool.ruff.format]
+exclude = ["**/*.md"]
+
 [tool.mypy]
 python_version = "3.11"
 strict = true
-warn_return_any = true
-warn_unused_ignores = true
+warn_unreachable = true
+files = ["src", "tests", "tools"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-v --cov=ortex --cov-report=term-missing"
+pythonpath = ["."]
+addopts = [
+    "--cov",
+    "--cov-branch",
+    "--cov-report=term-missing",
+    "--cov-report=xml:coverage.xml",
+    "-m", "not smoke"
+]
+markers = [
+    "smoke: runs against the live API and needs ORTEX_TEST_API_KEY"
+]
+
+[tool.coverage.run]
+source = ["ortex", "tools"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+exclude_also = [
+    "if TYPE_CHECKING:"
+]
+
+[tool.ortex.public-package]
+check = [
+    "uv run ruff check .",
+    "uv run ruff format --check .",
+    "uv run mypy",
+    "uv run python -m tools.merge_specs --check",
+    "uv run python -m tools.generate --check",
+    "uv run python -m tools.docs_site"
+]
+test = ["uv run pytest --no-cov --junitxml=junit.xml"]
+coverage = ["uv run pytest --cov-report=html"]
+upstream = ["specs/"]
+
+[tool.ortex.public-package.refuse]
+api-key-value = '''\bORTEX_(?:TEST_)?API_KEY\b\s*[=:]\s*["']?(?!\$|<|\.\.\.|os\.|None\b)[^\s"']+'''
+trial-key-argument = '''\bapi_key\s*=\s*["']TEST\b'''
+trial-key-header = '''(?i)Ortex-Api-Key["']?\s*[:=,]\s*["']?TEST\b'''

@@ -1,3 +1,3 @@
-"""Single source of the package version."""
+"""The package version, exported as ``ortex.__version__``; equal to ``[project] version`` in pyproject.toml."""
 
-__version__ = "1.1.2"
+__version__ = "2.0.0"
